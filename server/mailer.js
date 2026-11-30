@@ -79,7 +79,7 @@ async function sendBookingConfirmationEmail(order, overrideRecipient = null) {
   const speedLabel = speed === 'same_day' ? '⚡ Same-Day Rush (12h)' : speed === 'next_day' ? '🚀 Next-Day Fast (24h)' : '✨ Standard Care (48h)';
   const unitRate = Number(order.pricePerKg || 70);
   const minWeight = Number(order.minWeightAppliedKg || 5);
-  const baseUrl = (order.originUrl || process.env.BASE_URL || 'https://apptest.thatlaundryshop.com').replace(/\/+$/, '');
+  const baseUrl = (order.originUrl || process.env.PUBLIC_SITE_URL || process.env.BASE_URL || 'https://nonamelaundry.com').replace(/\/+$/, '');
   const trackingUrl = `${baseUrl}/?track=${encodeURIComponent(trackingId)}`;
 
   const htmlContent = `
@@ -189,7 +189,7 @@ async function sendBookingConfirmationEmail(order, overrideRecipient = null) {
         <!-- Footer -->
         <div style="background-color: #f8fafc; padding: 18px 24px; text-align: center; border-top: 1px solid #e2e8f0;">
           <p style="font-size: 11px; color: #94a3b8; margin: 0; line-height: 1.5;">
-            NoName Laundry Bangkok Co., Ltd. • 100% Cashless Digital Laundry by KG<br />
+            NoName Laundry (Bangkok) • 100% Cashless Digital Laundry by KG<br />
             Booking Confirmation for Order #${trackingId}
           </p>
         </div>
@@ -294,7 +294,7 @@ async function sendConfirmedBillingEmail(order, overrideRecipient = null) {
   const districtLine = `${districtParts}${postalCode ? ` (📮 ${postalCode})` : ''}`;
   const deliveryZoneText = `${city} · ${subdistrict || district || 'Central'} – ${postalCode}`;
 
-  const baseUrl = (order.originUrl || process.env.BASE_URL || 'https://apptest.thatlaundryshop.com').replace(/\/+$/, '');
+  const baseUrl = (order.originUrl || process.env.PUBLIC_SITE_URL || process.env.BASE_URL || 'https://nonamelaundry.com').replace(/\/+$/, '');
   const paymentUrl = `${baseUrl}/?track=${encodeURIComponent(trackingId)}&pay=1`;
   const trackingUrl = `${baseUrl}/?track=${encodeURIComponent(trackingId)}`;
   const logoPath = path.join(__dirname, '../images/logo.png');
@@ -307,35 +307,23 @@ async function sendConfirmedBillingEmail(order, overrideRecipient = null) {
     <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>Tax Invoice & Payment Due - ${invoiceNumber}</title>
+      <title>Invoice & Payment Due - ${invoiceNumber}</title>
     </head>
     <body style="margin: 0; padding: 28px 12px; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; color: #1e293b;">
       <div style="max-width: 660px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05); padding: 36px 36px 28px 36px; box-sizing: border-box;">
         
-        <!-- HEADER ROW: Company Legal Details (Left) + Invoice Due Badge (Right) -->
+        <!-- HEADER ROW: Brand Logo (Left) + Invoice Due Badge (Right) -->
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 24px;">
           <tr>
             <td width="60%" style="vertical-align: top; padding-right: 15px;">
-              <img src="cid:companylogo" alt="NoName Laundry" style="height: 48px; width: auto; max-width: 210px; object-fit: contain; margin-bottom: 12px; display: block;" />
-              <div style="font-size: 13px; font-weight: 700; color: #0f172a; line-height: 1.4; margin-bottom: 2px;">
-                บริษัท โนเนม ลอนดรี้ แบงค็อก จำกัด (NoName Laundry Bangkok Co., Ltd.)
-              </div>
-              <div style="font-size: 12px; color: #64748b; line-height: 1.4; margin-bottom: 2px;">
-                Watthana / Khlong Toei, Sukhumvit, Bangkok 10110
-              </div>
-              <div style="font-size: 12px; color: #64748b; line-height: 1.4; margin-bottom: 2px;">
-                Tax ID: 0105567089123 • Commercial Garment Care
-              </div>
-              <div style="font-size: 12px; color: #64748b; line-height: 1.4; margin-bottom: 2px;">
-                LINE OA: <strong style="color: #334155;">@nonamelaundry</strong> • WhatsApp: <strong style="color: #334155;">@nonamelaundry</strong> • Phone: <strong style="color: #334155;">+66 80 888 9885</strong>
-              </div>
-              <div style="font-size: 12px; color: #64748b; line-height: 1.4;">
-                Email: nonamelaundrybooking@gmail.com • 100% Cashless Facility
+              <img src="cid:companylogo" alt="NoName Laundry" style="height: 48px; width: auto; max-width: 210px; object-fit: contain; margin-bottom: 6px; display: block;" />
+              <div style="font-size: 12px; font-weight: 600; color: #64748b; line-height: 1.4;">
+                (Bangkok)
               </div>
             </td>
             <td width="40%" style="vertical-align: top; text-align: right;">
               <div style="display: inline-block; padding: 6px 14px; background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 9999px; font-size: 11px; font-weight: 800; color: #b45309; letter-spacing: 0.5px; text-transform: uppercase; margin-bottom: 12px;">
-                TAX INVOICE / PAYMENT DUE
+                INVOICE / PAYMENT DUE
               </div>
               <div style="font-size: 18px; font-weight: 900; color: #0f172a; letter-spacing: -0.3px; margin-bottom: 4px;">
                 ${invoiceNumber}
@@ -546,8 +534,8 @@ async function sendConfirmedBillingEmail(order, overrideRecipient = null) {
         <!-- FOOTER -->
         <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; text-align: center;">
           <p style="font-size: 11px; color: #94a3b8; margin: 0; line-height: 1.5;">
-            NoName Laundry Bangkok Co., Ltd. • 100% Cashless Digital Garment Care by KG<br />
-            Official Tax Invoice & Cashless Payment Request for Order #${trackingId}
+            NoName Laundry (Bangkok)<br />
+            Invoice & Cashless Payment Request for Order #${trackingId}
           </p>
         </div>
 
@@ -568,7 +556,7 @@ async function sendConfirmedBillingEmail(order, overrideRecipient = null) {
     from: `"NoName Laundry Bangkok" <${process.env.SMTP_USER || SMTP_USER}>`,
     to: targetEmail,
     bcc: NOTIFICATION_EMAIL,
-    subject: `🧾 Tax Invoice & Payment Due - Order #${trackingId} (฿${totalPrice.toLocaleString()} THB)`,
+    subject: `🧾 Invoice & Payment Due - Order #${trackingId} (฿${totalPrice.toLocaleString()} THB)`,
     html: htmlContent,
     attachments: [
       {
@@ -650,7 +638,7 @@ async function sendOfficialReceiptEmail(order, overrideRecipient = null) {
   const districtLine = `${districtParts}${postalCode ? ` (📮 ${postalCode})` : ''}`;
   const deliveryZoneText = `${city} · ${subdistrict || district || 'Central'} – ${postalCode}`;
 
-  const baseUrl = (order.originUrl || process.env.BASE_URL || 'https://apptest.thatlaundryshop.com').replace(/\/+$/, '');
+  const baseUrl = (order.originUrl || process.env.PUBLIC_SITE_URL || process.env.BASE_URL || 'https://nonamelaundry.com').replace(/\/+$/, '');
   const trackingUrl = `${baseUrl}/?track=${encodeURIComponent(trackingId)}&receipt=1`;
   const logoPath = path.join(__dirname, '../images/logo.png');
 
@@ -660,7 +648,7 @@ async function sendOfficialReceiptEmail(order, overrideRecipient = null) {
     <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>Official Receipt - ${receiptNumber}</title>
+      <title>Receipt - ${receiptNumber}</title>
     </head>
     <body style="margin: 0; padding: 28px 12px; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b;">
       <div style="max-width: 660px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; overflow: hidden; border: 1px solid #e2e8f0; box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05); padding: 36px 36px 28px 36px; box-sizing: border-box;">
@@ -668,23 +656,14 @@ async function sendOfficialReceiptEmail(order, overrideRecipient = null) {
         <table width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom: 24px;">
           <tr>
             <td width="60%" style="vertical-align: top; padding-right: 15px;">
-              <img src="cid:companylogo" alt="NoName Laundry" style="height: 48px; width: auto; max-width: 210px; object-fit: contain; margin-bottom: 12px; display: block;" />
-              <div style="font-size: 13px; font-weight: 700; color: #0f172a; line-height: 1.4; margin-bottom: 2px;">
-                บริษัท โนเนม ลอนดรี้ แบงค็อก จำกัด (NoName Laundry Bangkok Co., Ltd.)
-              </div>
-              <div style="font-size: 12px; color: #64748b; line-height: 1.4; margin-bottom: 2px;">
-                Watthana / Khlong Toei, Sukhumvit, Bangkok 10110
-              </div>
-              <div style="font-size: 12px; color: #64748b; line-height: 1.4; margin-bottom: 2px;">
-                Tax ID: 0105567089123 • Commercial Garment Care
-              </div>
-              <div style="font-size: 12px; color: #64748b; line-height: 1.4;">
-                Email: nonamelaundrybooking@gmail.com • 100% Cashless Facility
+              <img src="cid:companylogo" alt="NoName Laundry" style="height: 48px; width: auto; max-width: 210px; object-fit: contain; margin-bottom: 6px; display: block;" />
+              <div style="font-size: 12px; font-weight: 600; color: #64748b; line-height: 1.4;">
+                (Bangkok)
               </div>
             </td>
             <td width="40%" style="vertical-align: top; text-align: right;">
               <div style="display: inline-block; padding: 6px 14px; background-color: #ecfdf5; border: 1px solid #6ee7b7; border-radius: 9999px; font-size: 11px; font-weight: 800; color: #047857; letter-spacing: 0.5px; text-transform: uppercase; margin-bottom: 12px;">
-                ✓ OFFICIAL TAX RECEIPT • PAID
+                ✓ RECEIPT • PAID
               </div>
               <div style="font-size: 18px; font-weight: 900; color: #0f172a; letter-spacing: -0.3px; margin-bottom: 4px;">
                 ${receiptNumber}
@@ -825,7 +804,7 @@ async function sendOfficialReceiptEmail(order, overrideRecipient = null) {
         </div>
 
         <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; text-align: center; font-size: 11px; color: #94a3b8;">
-          NoName Laundry Bangkok Co., Ltd. • Official Tax Receipt #${receiptNumber} for Order #${trackingId}
+          NoName Laundry (Bangkok) • Receipt #${receiptNumber} for Order #${trackingId}
         </div>
       </div>
     </body>
@@ -839,7 +818,7 @@ async function sendOfficialReceiptEmail(order, overrideRecipient = null) {
     from: `"NoName Laundry Bangkok" <${process.env.SMTP_USER || SMTP_USER}>`,
     to: hasValidCustomerEmail ? targetEmail : NOTIFICATION_EMAIL,
     bcc: hasValidCustomerEmail ? NOTIFICATION_EMAIL : undefined,
-    subject: `✅ Official Receipt (${receiptNumber}) - Order #${trackingId} PAID (฿${totalPrice.toLocaleString()} THB)`,
+    subject: `✅ Receipt (${receiptNumber}) - Order #${trackingId} PAID (฿${totalPrice.toLocaleString()} THB)`,
     html: htmlContent,
     attachments: [
       {

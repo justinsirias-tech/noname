@@ -98,6 +98,34 @@ export function DigitalContactModal({ isOpen, onClose }) {
 
         {activeTab === 'channels' ? (
           <div className="space-y-3">
+            {/* 24/7 AI Customer Assistant */}
+            <button
+              onClick={() => {
+                onClose();
+                window.dispatchEvent(new CustomEvent('open-ai-chat'));
+              }}
+              className="w-full p-4 rounded-2xl border-2 border-sky-500/40 bg-gradient-to-r from-sky-50/80 to-teal-50/80 hover:from-sky-100 hover:to-teal-100 flex items-center justify-between transition group text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-600 to-teal-500 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition">
+                  <Icon name="sparkles" className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-sky-950">
+                    <span>{isTh ? 'AI ผู้ช่วยตอบคำถาม 24 ชม.' : '24/7 AI Customer Assistant'}</span>
+                    <span className="text-[10px] font-extrabold px-1.5 py-0.2 rounded-full bg-emerald-500 text-white">Online</span>
+                  </div>
+                  <div className="text-xs text-sky-700">
+                    {isTh ? 'ตอบทันทีเรื่องราคา รับ-ส่งคอนโด สถานะออเดอร์' : 'Instant answers for rates, condo pickup & orders'}
+                  </div>
+                </div>
+              </div>
+              <span className="text-xs text-sky-700 font-bold group-hover:translate-x-0.5 transition flex items-center gap-1">
+                <span>{isTh ? 'เริ่มแชท' : 'Start Chat'}</span>
+                <Icon name="messageSquare" className="w-3.5 h-3.5" />
+              </span>
+            </button>
+
             {/* Direct Mobile Call */}
             <a
               href="tel:+66808889885"

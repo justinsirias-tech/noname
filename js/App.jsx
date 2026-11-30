@@ -21,6 +21,7 @@ const DigitalContactModal = lazy(() => import('./components/DigitalContactModal.
 const CustomerRegister = lazy(() => import('./components/CustomerRegister.jsx').then(m => ({ default: m.CustomerRegister })));
 const CustomerLogin = lazy(() => import('./components/CustomerLogin.jsx').then(m => ({ default: m.CustomerLogin })));
 const CustomerPortal = lazy(() => import('./components/CustomerPortal.jsx').then(m => ({ default: m.CustomerPortal })));
+const AIChatWidget = lazy(() => import('./components/AIChatWidget.jsx').then(m => ({ default: m.AIChatWidget })));
 
 const getInitialUrlParams = () => {
   if (typeof window === 'undefined') return { view: 'home', trackingId: '', openPayment: false, city: 'Bangkok' };
@@ -671,26 +672,15 @@ export function App() {
         </Suspense>
       </main>
 
-      {/* Floating Action Button: Digital Support (Hidden in Admin Back-Office) */}
+      {/* 24/7 AI Customer Chat Widget (Hidden in Admin Back-Office) */}
       {currentView !== 'admin' && (
-        <div className={`fixed right-4 sm:right-6 z-30 transition-all ${
-          (currentView === 'home' || currentView === 'services')
-            ? 'bottom-24 lg:bottom-6'
-            : 'bottom-6'
-        }`}>
-          <button
-            onClick={() => setIsContactModalOpen(true)}
-            className="flex items-center gap-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-full shadow-xl shadow-emerald-900/20 hover:shadow-2xl transition transform hover:scale-105 active:scale-95 cursor-pointer"
-            title="Online Support (WhatsApp / LINE / Email)"
-          >
-            <div className="flex -space-x-1">
-              <Icon name="whatsapp" className="w-4 h-4 text-white" />
-              <Icon name="line" className="w-4 h-4 text-white" />
-            </div>
-            <span className="hidden sm:inline">{language === 'th' ? 'แชทติดต่อสอบถาม' : 'Online Chat Support'}</span>
-            <span className="w-2 h-2 rounded-full bg-white animate-ping-subtle" />
-          </button>
-        </div>
+        <Suspense fallback={null}>
+          <AIChatWidget
+            onNavigate={navigateTo}
+            onOpenContactModal={() => setIsContactModalOpen(true)}
+            currentView={currentView}
+          />
+        </Suspense>
       )}
 
       {/* Digital Support Modal */}

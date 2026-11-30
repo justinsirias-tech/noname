@@ -18,6 +18,7 @@ const {
   startTlsCloudRealtimeListener
 } = require('./tlsCloudSync');
 const { sendBookingConfirmationEmail, sendConfirmedBillingEmail, sendOfficialReceiptEmail, sendBookingNotificationEmail, verifySmtpConnection, resetTransporter } = require('./mailer');
+const { handleAiChat, handleAiChatStatus } = require('./aiChat');
 let defaultDeliveryZones = [];
 try {
   const deliveryData = require('./deliveryZonesData.json');
@@ -529,6 +530,10 @@ app.get('/api/health', async (req, res) => {
     res.status(500).json({ status: 'error', db: 'disconnected', error: err.message });
   }
 });
+
+// AI Customer Chat Endpoints (Powered by Google Gemini with Smart Fallback Engine)
+app.post('/api/chat', handleAiChat);
+app.get('/api/chat/status', handleAiChatStatus);
 
 // --- Staff & Admin Users Local Persistence & Fallback ---
 const ADMIN_USERS_FILE = path.join(__dirname, 'admin_users_local.json');
@@ -2127,7 +2132,7 @@ const handleOrderStatusUpdate = async (req, res) => {
       : (sUpdates.billingSentAt !== undefined ? sUpdates.billingSentAt : (currentOrder.billing_sent_at !== undefined ? currentOrder.billing_sent_at : currentOrder.billingSentAt));
     if (['TBA', 'SCHEDULED', 'CANCELLED'].includes(targetStatus)) {
       targetBillingSentAt = null;
-    } else if (targetStatus === 'BILLING' && req.body.markBillingSent && !targetBillingSentAt) {
+    } else if (['BILLING', 'IN_PROCESS', 'WASHING_DRYING', 'IRONING_FOLDING', 'QUALITY_CHECK', 'READY_FOR_DELIVERY', 'OUT_FOR_DELIVERY', 'DELIVERED', 'COMPLETED'].includes(targetStatus) && !targetBillingSentAt) {
       targetBillingSentAt = now.toISOString();
     }
 
@@ -2875,6 +2880,23 @@ async function pollActiveBeamPaymentLinks() {
 
 setInterval(pollActiveBeamPaymentLinks, 3000);
 
+const BILLING_UNLOCKED_STATUSES = new Set([
+  'BILLING',
+  'IN_PROCESS',
+  'WASHING_DRYING',
+  'IRONING_FOLDING',
+  'QUALITY_CHECK',
+  'READY_FOR_DELIVERY',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'COMPLETED'
+]);
+
+function isOrderBillingUnlocked(order) {
+  if (!order) return false;
+  return Boolean(order.billingSentAt || BILLING_UNLOCKED_STATUSES.has(String(order.status || '').toUpperCase()));
+}
+
 // 1A. Create Live Scannable Thai PromptPay QR Code via Beam Checkout Charges API
 app.post('/api/payments/beam/create-qr', async (req, res) => {
   try {
@@ -2898,9 +2920,9 @@ app.post('/api/payments/beam/create-qr', async (req, res) => {
     if (order.paymentStatus === 'PAID') {
       return res.status(400).json({ error: 'Order is already PAID. QR code has been cleared.', paid: true });
     }
-    if (!order.billingSentAt) {
+    if (!isOrderBillingUnlocked(order)) {
       return res.status(403).json({
-        error: 'Payment is locked until the laundry has been weighed and the bill is unlocked by Admin.'
+        error: 'Payment is locked until the laundry has been weighed and moved to Billing.'
       });
     }
 
@@ -3015,9 +3037,9 @@ app.post('/api/payments/beam/create-link', async (req, res) => {
     if (order.paymentStatus === 'PAID') {
       return res.status(400).json({ error: 'Order is already PAID. QR code has been cleared.', paid: true });
     }
-    if (!order.billingSentAt) {
+    if (!isOrderBillingUnlocked(order)) {
       return res.status(403).json({
-        error: 'Payment is locked until the laundry has been weighed and the bill is unlocked by Admin.'
+        error: 'Payment is locked until the laundry has been weighed and moved to Billing.'
       });
     }
 

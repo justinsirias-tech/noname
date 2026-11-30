@@ -49,6 +49,30 @@ export function DigitalSupportBanner({ onOpenContactModal }) {
             {/* Right: The Authorized Channels */}
             <div className="w-full lg:w-auto flex flex-col sm:flex-row lg:flex-col gap-3 shrink-0">
               
+              {/* 24/7 AI Chat Assistant Button */}
+              <button
+                onClick={() => window.dispatchEvent(new CustomEvent('open-ai-chat'))}
+                className="flex items-center justify-between gap-4 p-3.5 rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-white transition group cursor-pointer"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-500 to-teal-400 flex items-center justify-center text-white shadow-md shadow-sky-500/30 group-hover:scale-105 transition">
+                    <Icon name="sparkles" className="w-5 h-5" />
+                  </div>
+                  <div className="text-left">
+                    <div className="font-bold text-sm text-sky-300 flex items-center gap-1.5">
+                      <span>{language === 'th' ? 'ถาม-ตอบ AI 24 ชม.' : '24/7 AI Chat Assistant'}</span>
+                      <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping-subtle" />
+                    </div>
+                    <div className="text-xs text-slate-300">
+                      {language === 'th' ? 'สอบถามราคา & นิติบุคคลคอนโดทันที' : 'Instant pricing & pickup answers'}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[11px] font-semibold bg-sky-500/30 text-sky-200 px-2 py-0.5 rounded-md">
+                  {language === 'th' ? 'เริ่มแชท' : 'Chat Now'}
+                </span>
+              </button>
+
               {/* Direct Phone Call Button */}
               <a
                 href="tel:+66808889885"

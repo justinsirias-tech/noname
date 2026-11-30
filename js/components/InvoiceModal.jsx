@@ -12,6 +12,9 @@ export function InvoiceModal({ order, onClose, onMarkPaid, onInvoiceSent }) {
   const [localBillingSentAt, setLocalBillingSentAt] = useState(order?.billingSentAt || null);
   const [localBillingChannel, setLocalBillingChannel] = useState(order?.billingChannel || null);
   const [beamQrImage, setBeamQrImage] = useState('');
+  const [beamQrLoading, setBeamQrLoading] = useState(false);
+
+  const BILLING_UNLOCKED_STATUSES = ['BILLING', 'IN_PROCESS', 'WASHING_DRYING', 'IRONING_FOLDING', 'QUALITY_CHECK', 'READY_FOR_DELIVERY', 'OUT_FOR_DELIVERY', 'DELIVERED', 'COMPLETED'];
 
   useEffect(() => {
     setLocalBillingSentAt(order?.billingSentAt || null);
@@ -21,12 +24,14 @@ export function InvoiceModal({ order, onClose, onMarkPaid, onInvoiceSent }) {
   }, [order?.id, order?.email, order?.billingSentAt, order?.billingChannel]);
 
   useEffect(() => {
-    const unlocked = Boolean(localBillingSentAt || order?.billingSentAt);
+    const unlocked = Boolean(localBillingSentAt || order?.billingSentAt || BILLING_UNLOCKED_STATUSES.includes(order?.status));
     if (!order?.id || order?.paymentStatus === 'PAID' || !unlocked) {
       setBeamQrImage('');
+      setBeamQrLoading(false);
       return;
     }
     let cancelled = false;
+    setBeamQrLoading(true);
     fetch('/api/payments/beam/create-qr', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -41,11 +46,14 @@ export function InvoiceModal({ order, onClose, onMarkPaid, onInvoiceSent }) {
           setBeamQrImage(data.qrImageDataUrl);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setBeamQrLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, [order?.id, order?.totalPrice, order?.paymentStatus, localBillingSentAt, order?.billingSentAt]);
+  }, [order?.id, order?.status, order?.totalPrice, order?.paymentStatus, localBillingSentAt, order?.billingSentAt]);
 
   // ESC key listener
   useEffect(() => {
@@ -469,26 +477,20 @@ Need assistance? Contact our team:
                       e.target.src = '/images/logo_cropped.png';
                     }
                   }}
-                  className="h-12 w-auto object-contain mb-2"
+                  className="h-12 w-auto object-contain mb-1.5"
                 />
-                <div className="text-[11px] text-slate-500 space-y-0.5 leading-relaxed">
-                  <div className="font-bold text-slate-700">บริษัท โนเนม ลอนดรี้ แบงค็อก จำกัด (NoName Laundry Bangkok Co., Ltd.)</div>
-                  <div>Watthana / Khlong Toei, Sukhumvit, Bangkok 10110</div>
-                  <div>Tax ID: 0105567089123 • Commercial Garment Care</div>
-                  <div>LINE OA: <strong>@nonamelaundry</strong> • WhatsApp: <strong>@nonamelaundry</strong> • Phone: <strong>+66 80 888 9885</strong></div>
-                  <div>Email: nonamelaundrybooking@gmail.com • 100% Cashless Facility</div>
-                </div>
+                <div className="text-xs font-semibold text-slate-500">(Bangkok)</div>
               </div>
 
               <div className="text-left sm:text-right space-y-1">
                 <div className="inline-block px-3 py-1 rounded-xl font-extrabold text-xs tracking-wider uppercase border text-right">
                   {isPaid ? (
                     <span className="text-emerald-700 bg-emerald-50 border-emerald-300">
-                      TAX INVOICE / RECEIPT (PAID)
+                      RECEIPT (PAID)
                     </span>
                   ) : (
                     <span className="text-amber-800 bg-amber-50 border-amber-300">
-                      TAX INVOICE / PAYMENT DUE
+                      INVOICE / PAYMENT DUE
                     </span>
                   )}
                 </div>
@@ -710,14 +712,25 @@ Need assistance? Contact our team:
                     {/* PromptPay QR Code preview */}
                     <div className="sm:col-span-4 text-center">
                       <div className="bg-white p-2.5 rounded-xl inline-block shadow-md">
-                        <img
-                          src={beamQrImage || `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=10&data=${encodeURIComponent(paymentUrl)}`}
-                          alt="Scan to Pay via Thai Mobile Banking"
-                          className="w-32 h-32 mx-auto rounded"
-                        />
+                        {beamQrLoading ? (
+                          <div className="w-32 h-32 flex flex-col items-center justify-center text-[10px] font-bold text-sky-700 gap-2">
+                            <div className="w-6 h-6 rounded-full border-2 border-sky-600 border-t-transparent animate-spin" />
+                            <span>Loading Beam QR...</span>
+                          </div>
+                        ) : (
+                          <img
+                            src={beamQrImage || `https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=10&data=${encodeURIComponent(paymentUrl)}`}
+                            alt="Scan to Pay via Thai Mobile Banking"
+                            className="w-32 h-32 mx-auto rounded"
+                          />
+                        )}
                       </div>
                       <span className="block text-[10px] text-slate-300 mt-1 font-semibold print:text-slate-600">
-                        {beamQrImage ? 'Scan with any Thai Mobile Banking App' : 'Scan to Open Online Payment Page'}
+                        {beamQrLoading
+                          ? 'Generating Official Beam PromptPay QR...'
+                          : beamQrImage
+                            ? 'Scan with any Thai Mobile Banking App (PromptPay)'
+                            : 'Scan to Open Online Payment Page'}
                       </span>
                     </div>
 
@@ -756,11 +769,11 @@ Need assistance? Contact our team:
             {/* INVOICE FOOTER & TERMS */}
             <div className="pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[10px] text-slate-400">
               <div>
-                <div>• This is an official computer-generated tax invoice. No signature required.</div>
+                <div>• This is a computer-generated invoice/receipt. No signature required.</div>
                 <div>• Couriers are strictly cashless and do not collect cash upon delivery.</div>
               </div>
               <div className="text-left sm:text-right font-medium">
-                <div>NoName Laundry Bangkok Co., Ltd.</div>
+                <div>NoName Laundry (Bangkok)</div>
                 <div>Questions? Visit nonamelaundry.com</div>
               </div>
             </div>

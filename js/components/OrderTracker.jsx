@@ -253,8 +253,11 @@ export function OrderTracker({ orders, customer, initialTrackingId, initialOpenP
     setTimeout(() => setTrackerSuccessMsg(''), 6000);
   };
 
+  const BILLING_UNLOCKED_STATUSES = ['BILLING', 'IN_PROCESS', 'WASHING_DRYING', 'IRONING_FOLDING', 'QUALITY_CHECK', 'READY_FOR_DELIVERY', 'OUT_FOR_DELIVERY', 'DELIVERED', 'COMPLETED'];
+  const isOrderBillingUnlocked = (ord) => Boolean(ord?.billingSentAt || BILLING_UNLOCKED_STATUSES.includes(String(ord?.status || '').toUpperCase()));
+
   const loadBeamPromptPayQr = async (forceNew = false) => {
-    if (!activeOrder?.id || activeOrder.paymentStatus === 'PAID' || !activeOrder.billingSentAt) return;
+    if (!activeOrder?.id || activeOrder.paymentStatus === 'PAID' || !isOrderBillingUnlocked(activeOrder)) return;
     setBeamQrLoading(true);
     setBeamCheckoutError('');
     try {
@@ -290,10 +293,10 @@ export function OrderTracker({ orders, customer, initialTrackingId, initialOpenP
       setShowPaymentModal(false);
       return;
     }
-    if (showPaymentModal && activeOrder?.id && activeOrder.paymentStatus !== 'PAID' && activeOrder.billingSentAt) {
+    if (showPaymentModal && activeOrder?.id && activeOrder.paymentStatus !== 'PAID' && isOrderBillingUnlocked(activeOrder)) {
       loadBeamPromptPayQr(false);
     }
-  }, [showPaymentModal, activeOrder?.id, activeOrder?.totalPrice, activeOrder?.billingSentAt, activeOrder?.paymentStatus]);
+  }, [showPaymentModal, activeOrder?.id, activeOrder?.status, activeOrder?.totalPrice, activeOrder?.billingSentAt, activeOrder?.paymentStatus]);
 
   const isBeamPollInFlightRef = React.useRef(false);
 
@@ -373,7 +376,7 @@ export function OrderTracker({ orders, customer, initialTrackingId, initialOpenP
   // Live high-speed poll (1.5s when payment modal is open, 3.5s when viewing billing order) + instant check on window focus / tab return
   useEffect(() => {
     if (!activeOrder || activeOrder.paymentStatus === 'PAID') return;
-    if (!activeOrder.billingSentAt && !showPaymentModal) return;
+    if (!isOrderBillingUnlocked(activeOrder) && !showPaymentModal) return;
 
     const pollIntervalMs = showPaymentModal ? 1500 : 3500;
     const interval = setInterval(() => {
@@ -413,7 +416,7 @@ export function OrderTracker({ orders, customer, initialTrackingId, initialOpenP
   const lineQrUrl = getLineQrCodeUrl(lineOaId);
   const isPaid = activeOrder?.paymentStatus === 'PAID';
   const isInBillingOrLater = currentStepNumber >= 3;
-  const isAdminBillReleased = Boolean(activeOrder?.billingSentAt);
+  const isAdminBillReleased = isOrderBillingUnlocked(activeOrder) || isInBillingOrLater;
   const isPaymentAllowed = !isPaid && isInBillingOrLater && isAdminBillReleased;
 
   useEffect(() => {
@@ -896,14 +899,16 @@ export function OrderTracker({ orders, customer, initialTrackingId, initialOpenP
               <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
                 <div>
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-extrabold uppercase tracking-wider">
-                    ✓ Official Tax Receipt • PAID
+                    ✓ Receipt • PAID
                   </span>
-                  <h3 className="text-xl font-black text-slate-900 mt-2">
-                    NoName Laundry Bangkok Co., Ltd.
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    บริษัท โนเนม ลอนดรี้ แบงค็อก จำกัด • Tax ID: 0105567089123 • nonamelaundrybooking@gmail.com
-                  </p>
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <img
+                      src="/images/logo.png"
+                      alt="NoName Laundry"
+                      className="h-10 w-auto object-contain"
+                    />
+                    <span className="text-xs font-semibold text-slate-500">(Bangkok)</span>
+                  </div>
                 </div>
                 <div className="text-right">
                   <div className="text-lg font-black text-slate-900 font-mono">{receiptNo}</div>
