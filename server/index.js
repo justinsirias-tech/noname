@@ -8,6 +8,10 @@ const { query } = require('./db');
 const { hashPassword, verifyPassword, createSession, getSession, deleteSession, requireAdminAuth } = require('./auth');
 const { createTlsProxyRouter, callTlsApi, TLS_API_URL, TLS_BRAND } = require('./tlsProxy');
 const {
+  NONAME_TLS_CATEGORY,
+  NONAME_TLS_PRICELIST_ID,
+  expandNonameServiceForTls,
+  syncServicesToTlsCloud,
   syncCustomerToTlsCloud,
   deleteCustomerFromTlsCloud,
   syncOrderToTlsCloud,
@@ -924,6 +928,7 @@ startTlsCloudRealtimeListener({
   localQuery: query,
   mapCustomerFn: mapCustomer,
   mapOrderFn: mapOrder,
+  mapServiceFn: mapService,
   onCustomersUpdated: (updatedCusts) => {
     localCustomers = updatedCusts;
     saveLocalCustomers(localCustomers);
@@ -937,12 +942,35 @@ startTlsCloudRealtimeListener({
 // Explicit endpoint to trigger immediate two-way sync between Noname and TLS Cloud
 app.all(['/api/tls/sync', '/api/tls-sync'], async (req, res) => {
   try {
+    const serviceSync = await syncServicesToTlsCloud(query, mapService);
     await pullTlsCustomersToNoname(query, mapCustomer, (u) => { localCustomers = u; saveLocalCustomers(u); }, true);
     await pullTlsJobsToNoname(query, mapOrder, (u) => { localOrders = u; saveLocalOrders(u); }, true);
     await pushExistingNonameDataToTlsCloud(query, mapCustomer, mapOrder);
-    res.json({ success: true, message: 'Two-way sync between NoName Laundry and TLS Cloud completed.' });
+    res.json({
+      success: true,
+      servicesSynced: serviceSync?.syncedItems || 0,
+      priceListId: NONAME_TLS_PRICELIST_ID,
+      message: 'Two-way sync between NoName Laundry and TLS Cloud completed.'
+    });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// External Service Catalog API (provides both native 3-tier rates and expanded TLS ServiceItems)
+app.get('/api/external/services', async (req, res) => {
+  try {
+    const result = await query('SELECT * FROM services ORDER BY price_per_kg ASC');
+    const mapped = result.rows.map(mapService);
+    res.json({
+      brand: TLS_BRAND || 'noname_laundry',
+      category: NONAME_TLS_CATEGORY,
+      priceListId: NONAME_TLS_PRICELIST_ID,
+      services: mapped,
+      tlsServiceItems: mapped.flatMap(expandNonameServiceForTls)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -1677,6 +1705,9 @@ app.post('/api/services', requireAdminAuth, async (req, res) => {
       categoryId,
       pricingType
     ]);
+    syncServicesToTlsCloud(query, mapService).catch(syncErr => {
+      console.warn('[TLS-SYNC] Service sync warning:', syncErr.message);
+    });
     res.status(201).json(mapService(result.rows[0]));
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -1740,6 +1771,9 @@ app.put('/api/services', requireAdminAuth, async (req, res) => {
 
     const updated = await query('SELECT * FROM services ORDER BY price_per_kg ASC');
     console.log(`[POSTGRES] Batch updated ${servicesList.length} services successfully.`);
+    syncServicesToTlsCloud(query, mapService).catch(syncErr => {
+      console.warn('[TLS-SYNC] Service sync warning:', syncErr.message);
+    });
     res.json(updated.rows.map(mapService));
   } catch (err) {
     console.error('[POSTGRES ERROR] Batch services update failed:', err);
@@ -1801,6 +1835,9 @@ app.put('/api/services/:id', requireAdminAuth, async (req, res) => {
       return res.status(404).json({ error: 'Service not found' });
     }
     console.log(`[POSTGRES] Service '${id}' updated: std=${stdPrice}, next=${nextPrice}, same=${samePrice}`);
+    syncServicesToTlsCloud(query, mapService).catch(syncErr => {
+      console.warn('[TLS-SYNC] Service sync warning:', syncErr.message);
+    });
     res.json(mapService(result.rows[0]));
   } catch (err) {
     console.error(`[POSTGRES ERROR] Updating service '${req.params.id}':`, err);
@@ -1812,6 +1849,9 @@ app.delete('/api/services/:id', requireAdminAuth, async (req, res) => {
   try {
     const { id } = req.params;
     await query('DELETE FROM services WHERE id = $1', [id]);
+    syncServicesToTlsCloud(query, mapService).catch(syncErr => {
+      console.warn('[TLS-SYNC] Service sync warning:', syncErr.message);
+    });
     res.json({ success: true, id });
   } catch (err) {
     res.status(500).json({ error: err.message });

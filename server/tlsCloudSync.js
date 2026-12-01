@@ -15,6 +15,11 @@ const TLS_CLOUD_DB_URL =
 
 const TLS_ENV_LABEL = TLS_CLOUD_DB_URL.endsWith('/postgres') ? 'TLS_DB_PROD (/postgres)' : 'TLS_DB_TEST (/tls_test)';
 
+const NONAME_TLS_CATEGORY = 'NONAME';
+const NONAME_TLS_PRICELIST_ID = 'PL-NONAME-LAUNDRY';
+const NONAME_TLS_PRICELIST_NAME = 'NoName Laundry';
+const NONAME_NO_RIDER_COMM = process.env.NONAME_NO_RIDER_COMM !== 'false';
+
 const PG_CHANNEL = 'tls_realtime_events';
 const INSTANCE_ID = 'noname-web-' + crypto.randomUUID().slice(0, 6);
 
@@ -286,8 +291,9 @@ async function syncCustomerToTlsCloud(cust, localQuery = null) {
           "companyName" = COALESCE($12, "companyName"),
           "defaultAddress" = COALESCE($13, "defaultAddress"),
           "roomNo" = COALESCE($14, "roomNo"),
+          "priceListId" = COALESCE("priceListId", $15),
           "updatedAt" = NOW()
-        WHERE id = $15`,
+        WHERE id = $16`,
         [
           fullName || null,
           nickName,
@@ -303,6 +309,7 @@ async function syncCustomerToTlsCloud(cust, localQuery = null) {
           companyName,
           primaryAddr ? (primaryAddr.address || primaryAddr.label || null) : null,
           primaryAddr ? (primaryAddr.roomNumber || null) : null,
+          NONAME_TLS_PRICELIST_ID,
           targetCustId
         ]
       );
@@ -314,12 +321,14 @@ async function syncCustomerToTlsCloud(cust, localQuery = null) {
           "passwordHash", gender, dob, brand, "sourceSystem",
           "isVerified", tier, "defaultAddress", "roomNo", "secondaryAddress",
           remark, "taxId", "companyName", "isWhatsapp", "isSecondaryWhatsapp",
+          "priceListId",
           "createdAt", "updatedAt"
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7,
           $8, $9, $10, $11, 'web_booking',
           $12, $13, $14, $15, $16,
           $17, $18, $19, $20, $21,
+          $22,
           NOW(), NOW()
         ) ON CONFLICT (id) DO NOTHING`,
         [
@@ -343,7 +352,8 @@ async function syncCustomerToTlsCloud(cust, localQuery = null) {
           taxId,
           companyName,
           cust.isWhatsApp !== false,
-          Boolean(cust.isSecondaryWhatsApp)
+          Boolean(cust.isSecondaryWhatsApp),
+          NONAME_TLS_PRICELIST_ID
         ]
       );
     }
@@ -474,6 +484,145 @@ const orderSyncChains = new Map(); // orderId -> Promise
 const resolvedTlsCustomerIds = new Map(); // nonameCustomerId or phone -> tlsCustomerId
 
 /**
+ * Map turnaroundSpeed ('standard' | 'next_day' | 'same_day') -> TLS item suffix & labels
+ */
+function mapTurnaroundToTlsTier(speed) {
+  const s = String(speed || 'standard').toLowerCase().trim();
+  if (s === 'same_day' || s === 'sameday') {
+    return { suffix: 'SAME', labelUpper: 'SAME-DAY EXPRESS', labelEn: 'Same-Day Express' };
+  }
+  if (s === 'next_day' || s === 'nextday') {
+    return { suffix: 'NEXT', labelUpper: 'NEXT-DAY', labelEn: 'Next-Day' };
+  }
+  return { suffix: 'STD', labelUpper: 'STANDARD', labelEn: 'Standard' };
+}
+
+/**
+ * Convert a NoName order into TLS POS compatible itemsJson array
+ */
+function buildTlsItemsFromNonameOrder(o) {
+  if (!o) return [];
+  if (Array.isArray(o.items) && o.items.length > 0) {
+    return o.items.map((it) => {
+      const tier = mapTurnaroundToTlsTier(it.turnaroundSpeed || o.turnaroundSpeed || 'standard');
+      const rawId = String(it.serviceId || it.id || o.serviceId || 'wash_fold');
+      const tlsServiceId = rawId.startsWith('NNL-') ? rawId : `NNL-${rawId}-${tier.suffix}`;
+      const baseName = String(it.serviceName || it.name || o.serviceName || 'Wash / Fold')
+        .replace(/\s*\((Standard|Next-Day|Same-Day Express)\)\s*$/i, '')
+        .trim();
+      const rawUnit = String(it.unit || o.unit || 'KG').toLowerCase();
+      const unit = rawUnit.includes('piece') || rawUnit === 'pcs' ? 'pcs' : 'kg';
+      let qty = Number(it.billableAmount || it.quantity || it.weightKg || 1);
+      const price = Number(it.pricePerKg || it.unitPrice || it.price || o.pricePerKg || 70);
+      let subtotal = Number(it.subtotal) || Math.round(qty * price);
+
+      if (
+        o.items.length === 1 &&
+        unit === 'kg' &&
+        o.actualWeightKg !== null &&
+        o.actualWeightKg !== undefined &&
+        Number(o.actualWeightKg) > 0
+      ) {
+        const billableActual = Math.max(Number(o.actualWeightKg), Number(o.minWeightAppliedKg || 5));
+        if (billableActual !== qty) {
+          qty = billableActual;
+          subtotal = Math.round(qty * price);
+        }
+      }
+      return {
+        id: tlsServiceId,
+        serviceId: tlsServiceId,
+        name: `${baseName.toUpperCase()} (${tier.labelUpper})`,
+        nameEn: `${baseName} (${tier.labelEn})`,
+        price,
+        basePrice: price,
+        quantity: qty,
+        unit,
+        subtotal,
+        category: NONAME_TLS_CATEGORY
+      };
+    });
+  }
+
+  const tier = mapTurnaroundToTlsTier(o.turnaroundSpeed || 'standard');
+  const rawId = String(o.serviceId || 'wash_fold');
+  const tlsServiceId = rawId.startsWith('NNL-') ? rawId : `NNL-${rawId}-${tier.suffix}`;
+  const baseName = String(o.serviceName || 'Wash / Fold')
+    .replace(/\s*\((Standard|Next-Day|Same-Day Express)\)\s*$/i, '')
+    .trim();
+  const rawUnit = String(o.unit || 'KG').toLowerCase();
+  const unit = rawUnit.includes('piece') || rawUnit === 'pcs' ? 'pcs' : 'kg';
+  const hasActualWeight = o.actualWeightKg !== null && o.actualWeightKg !== undefined && Number(o.actualWeightKg) > 0;
+  const qty = unit === 'pcs'
+    ? (Number(o.quantity) || 1)
+    : (hasActualWeight
+      ? Math.max(Number(o.actualWeightKg), Number(o.minWeightAppliedKg || 5))
+      : Number(o.estimatedWeightKg || 5));
+  const price = Number(o.pricePerKg || 70);
+  const subtotal = Math.round(qty * price);
+
+  return [
+    {
+      id: tlsServiceId,
+      serviceId: tlsServiceId,
+      name: `${baseName.toUpperCase()} (${tier.labelUpper})`,
+      nameEn: `${baseName} (${tier.labelEn})`,
+      price,
+      basePrice: price,
+      quantity: qty,
+      unit,
+      subtotal,
+      category: NONAME_TLS_CATEGORY
+    }
+  ];
+}
+
+/**
+ * Convert TLS Job itemsJson array/string back to NoName order items format
+ */
+function parseTlsItemsToNoname(itemsJson) {
+  if (!itemsJson) return [];
+  let rawItems = [];
+  if (Array.isArray(itemsJson)) {
+    rawItems = itemsJson;
+  } else if (typeof itemsJson === 'string') {
+    try {
+      const parsed = JSON.parse(itemsJson);
+      if (Array.isArray(parsed)) rawItems = parsed;
+    } catch (e) {
+      return [];
+    }
+  }
+  if (rawItems.length === 0) return [];
+
+  return rawItems.map((it) => {
+    const rawId = String(it.serviceId || it.id || 'wash_fold');
+    const match = rawId.match(/^NNL-(.+)-(STD|NEXT|SAME)$/i);
+    const serviceId = match ? match[1] : rawId;
+    const suffix = match ? match[2].toUpperCase() : '';
+    const turnaroundSpeed = suffix === 'SAME' ? 'same_day' : suffix === 'NEXT' ? 'next_day' : 'standard';
+    const cleanName = String(it.nameEn || it.name || 'Wash / Fold')
+      .replace(/\s*\((Standard|Next-Day|Same-Day Express)\)\s*$/i, '')
+      .trim();
+    const rawUnit = String(it.unit || 'kg').toLowerCase();
+    const unit = rawUnit === 'kg' ? 'KG' : 'piece';
+    const qty = Number(it.quantity) || 1;
+    const price = Number(it.price) || 0;
+    const subtotal = Number(it.subtotal) || Math.round(qty * price);
+    return {
+      serviceId,
+      serviceName: cleanName,
+      quantity: qty,
+      billableAmount: qty,
+      pricePerKg: price,
+      unit,
+      turnaroundSpeed,
+      subtotal
+    };
+  });
+}
+
+/**
  * 2. Sync Order from Noname -> TLS Cloud ("Job" in All Jobs)
  */
 async function syncOrderToTlsCloud(o) {
@@ -525,13 +674,20 @@ async function _syncOrderToTlsCloudImpl(o) {
 
     const { status: tlsStatus, subStatus: tlsSubStatus, kanbanStage } = mapNonameToTlsStatus(o.status);
 
-    // Note: Service prices, item subtotals, and delivery fees are intentionally NOT synced
-    // between NoName Laundry and TLS POS because each system uses its own pricing & delivery fee structure.
+    // Build TLS-compatible cart items, delivery fee, and totalAmount (Approach A)
+    const tlsItems = buildTlsItemsFromNonameOrder(o);
+    const itemsJsonStr = tlsItems.length > 0 ? JSON.stringify(tlsItems) : null;
+    const deliveryFee = Number(o.deliveryFee) || 0;
+    const itemsSubtotal = tlsItems.reduce((sum, it) => sum + (Number(it.subtotal) || 0), 0);
+    const totalAmount = Number(o.totalPrice) > 0 ? Number(o.totalPrice) : (itemsSubtotal + deliveryFee);
+
     const isPaid = String(o.paymentStatus || '').toUpperCase() === 'PAID';
     const scheduledTime = parseBangkokScheduledDate(o.pickupDate, o.pickupTime);
-    const branchId = (String(o.city || '').toLowerCase().includes('pattaya') || String(o.id).endsWith('-PT'))
-      ? 'SHOP-MOLCJ2X8'
-      : 'shop-head';
+    const deliveryScheduledAt = o.deliveryDate
+      ? parseBangkokScheduledDate(o.deliveryDate, o.deliveryTime || o.pickupTime)
+      : null;
+    const isPattaya = String(o.city || '').toLowerCase().includes('pattaya') || String(o.id).endsWith('-PT');
+    const branchId = isPattaya ? 'SHOP-MOLCJ2X8' : 'shop-head';
 
     const pickupLocParts = [
       o.condoName,
@@ -541,16 +697,19 @@ async function _syncOrderToTlsCloudImpl(o) {
     ].filter(Boolean);
     const fullPickupLocation = pickupLocParts.join(', ') || 'Bangkok';
 
-    const remarkParts = [
-      `[Noname Web Booking: ${o.id}]`,
-      o.condoName ? `Condo: ${o.condoName}` : '',
-      o.roomNumber ? `Room: ${o.roomNumber}` : '',
-      `TimeSlot: ${o.pickupTime || 'Anytime'}`,
-      o.serviceName ? `Services: ${o.serviceName}` : '',
-      o.leaveWithJuristic ? 'อนุญาตให้ฝากนิติบุคคลได้' : '',
-      o.tagNumber && o.tagNumber !== 'TAG-PENDING' ? `Tag: ${o.tagNumber}` : '',
-      o.specialInstructions ? `Note: ${o.specialInstructions}` : ''
-    ].filter(Boolean).join(' | ');
+    const dropoffLocParts = [
+      o.deliveryCondoName,
+      o.deliveryRoomNumber ? `Room ${o.deliveryRoomNumber}` : '',
+      o.deliverySubdistrict,
+      o.deliveryDistrict
+    ].filter(Boolean);
+    const explicitDropoff = String(o.dropoffLocation || o.deliveryAddress || '').trim() || dropoffLocParts.join(', ');
+    const fullDropoffLocation = explicitDropoff || fullPickupLocation;
+
+    const pickupLat = Number(o.pickupLat ?? o.latitude ?? o.lat) || (isPattaya ? 12.9236 : 13.736717);
+    const pickupLng = Number(o.pickupLng ?? o.longitude ?? o.lng) || (isPattaya ? 100.8825 : 100.560632);
+    const dropoffLat = Number(o.dropoffLat ?? o.deliveryLat) || pickupLat;
+    const dropoffLng = Number(o.dropoffLng ?? o.deliveryLng) || pickupLng;
 
     // Check if Job already exists in TLS Cloud (by id, or by nonameOrderId in remark/adminNotesJson)
     const existingRes = await tlsPool.query(
@@ -578,6 +737,35 @@ async function _syncOrderToTlsCloudImpl(o) {
         }
       } catch (e) {}
     }
+
+    const noRiderCommActive = adminNotes.noRiderCommission === false ? false : NONAME_NO_RIDER_COMM;
+    if (noRiderCommActive) {
+      adminNotes.noRiderCommission = true;
+    }
+
+    const rawOrderSpeed = String(o.turnaroundSpeed || 'standard').toLowerCase().trim();
+    const hasSameDay = rawOrderSpeed === 'same_day' || rawOrderSpeed === 'sameday' ||
+      tlsItems.some(it => String(it.serviceId || it.id || '').toUpperCase().endsWith('-SAME'));
+    const hasNextDay = rawOrderSpeed === 'next_day' || rawOrderSpeed === 'nextday' ||
+      tlsItems.some(it => String(it.serviceId || it.id || '').toUpperCase().endsWith('-NEXT'));
+    const effectiveSpeed = hasSameDay ? 'same_day' : (hasNextDay ? 'next_day' : 'standard');
+    const expressRemarkTag = hasSameDay ? 'Express 100%' : (hasNextDay ? 'Express 50%' : '');
+
+    adminNotes.expressPriceIncluded = true;
+    adminNotes.turnaroundSpeed = effectiveSpeed;
+
+    const remarkParts = [
+      `[Noname Web Booking: ${o.id}]`,
+      o.condoName ? `Condo: ${o.condoName}` : '',
+      o.roomNumber ? `Room: ${o.roomNumber}` : '',
+      `TimeSlot: ${o.pickupTime || 'Anytime'}`,
+      o.serviceName ? `Services: ${o.serviceName}` : '',
+      o.leaveWithJuristic ? 'อนุญาตให้ฝากนิติบุคคลได้' : '',
+      o.tagNumber && o.tagNumber !== 'TAG-PENDING' ? `Tag: ${o.tagNumber}` : '',
+      o.specialInstructions ? `Note: ${o.specialInstructions}` : '',
+      expressRemarkTag,
+      noRiderCommActive ? 'No Rider Comm' : ''
+    ].filter(Boolean).join(' | ');
 
     adminNotes.nonameOrderId = o.id;
     adminNotes.kanbanStage = kanbanStage;
@@ -609,27 +797,35 @@ async function _syncOrderToTlsCloudImpl(o) {
     if (existingJob) {
       await tlsPool.query(
         `UPDATE "Job" SET
+          type = CASE WHEN type = 'pickup' THEN 'full_service' ELSE type END,
           "customerId" = COALESCE($1, "customerId"),
           "customerName" = COALESCE($2, "customerName"),
           "customerPhone" = COALESCE($3, "customerPhone"),
           "pickupLocation" = $4,
+          "dropoffLocation" = $21,
           status = $5,
           "subStatus" = $6,
           "serviceType" = $7,
           "laundryTypes" = $8,
           "scheduledAt" = $9,
           "pickupScheduledAt" = $9,
+          "deliveryScheduledAt" = COALESCE($22, "deliveryScheduledAt"),
           remark = $10,
-          "adminNotesJson" = $11,
-          "isPaid" = $12,
-          "isShopPaid" = $12,
-          "shopPaidAt" = COALESCE($13, "shopPaidAt"),
-          "paymentMethod" = COALESCE($14, "paymentMethod"),
-          "paymentChannel" = COALESCE($14, "paymentChannel"),
-          "completedAt" = COALESCE($15, "completedAt"),
-          "branchId" = COALESCE("branchId", $16),
+          "totalAmount" = $11,
+          fee = $12,
+          "itemsJson" = COALESCE($13, "itemsJson"),
+          "adminNotesJson" = $14,
+          "isPaid" = $15,
+          "isShopPaid" = $15,
+          "shopPaidAt" = COALESCE($16, "shopPaidAt"),
+          "paymentMethod" = COALESCE($17, "paymentMethod"),
+          "paymentChannel" = COALESCE($17, "paymentChannel"),
+          "completedAt" = COALESCE($18, "completedAt"),
+          "branchId" = COALESCE("branchId", $19),
+          "pickupCommission" = CASE WHEN $20 THEN 0 ELSE "pickupCommission" END,
+          "deliveryCommission" = CASE WHEN $20 THEN 0 ELSE "deliveryCommission" END,
           "updatedAt" = NOW()
-        WHERE id = $17`,
+        WHERE id = $23`,
         [
           tlsCustomerId,
           (o.customerName || 'Online Customer').toUpperCase(),
@@ -641,12 +837,18 @@ async function _syncOrderToTlsCloudImpl(o) {
           o.serviceName || 'Wash / Fold',
           scheduledTime,
           remarkParts,
+          totalAmount,
+          deliveryFee,
+          itemsJsonStr,
           adminNotesJsonStr,
           isPaid,
           shopPaidAtVal,
           o.paymentMethod || null,
           completedAtVal,
           branchId,
+          noRiderCommActive,
+          fullDropoffLocation,
+          deliveryScheduledAt,
           targetJobId
         ]
       );
@@ -663,7 +865,7 @@ async function _syncOrderToTlsCloudImpl(o) {
         action: 'noname_order_update',
         actorName: 'NoName Order Process'
       });
-      console.log(`[TLS-SYNC] Updated job in TLS Cloud All Jobs: ${targetJobId} -> status=${tlsStatus} (price/fee excluded)`);
+      console.log(`[TLS-SYNC] Updated job in TLS Cloud All Jobs: ${targetJobId} -> status=${tlsStatus}, total=฿${totalAmount}, fee=฿${deliveryFee}, noRiderComm=${noRiderCommActive}`);
     } else {
       await tlsPool.query(
         `INSERT INTO "Job" (
@@ -671,19 +873,21 @@ async function _syncOrderToTlsCloudImpl(o) {
           "pickupLocation", "pickupLat", "pickupLng",
           "dropoffLocation", "dropoffLat", "dropoffLng",
           distance, fee, status, "subStatus", "serviceType", "laundryTypes",
-          brand, source, "branchId", "scheduledAt", "pickupScheduledAt",
+          brand, source, "branchId", "scheduledAt", "pickupScheduledAt", "deliveryScheduledAt",
           remark, "totalAmount", "itemsJson", "adminNotesJson",
           "isPaid", "isShopPaid", "shopPaidAt", "paymentMethod", "paymentChannel",
+          "pickupCommission", "deliveryCommission",
           "completedAt", "createdAt", "updatedAt"
         ) VALUES (
-          $1, 'pickup', $2, $3, $4,
-          $5, 13.736717, 100.560632,
-          'That Laundry Shop (Central)', 13.736717, 100.560632,
-          3.5, 0, $6, $7, $8, $9,
-          $10, 'app', $11, $12, $12,
-          $13, 0, NULL, $14,
-          $15, $15, $16, $17, $17,
-          $18, NOW(), NOW()
+          $1, 'full_service', $2, $3, $4,
+          $5, $6, $7,
+          $8, $9, $10,
+          3.5, $11, $12, $13, $14, $15,
+          $16, 'app', $17, $18, $18, $19,
+          $20, $21, $22, $23,
+          $24, $24, $25, $26, $26,
+          $27, $27,
+          $28, NOW(), NOW()
         ) ON CONFLICT (id) DO NOTHING`,
         [
           o.id,
@@ -691,6 +895,12 @@ async function _syncOrderToTlsCloudImpl(o) {
           (o.customerName || 'Online Customer').toUpperCase(),
           cleanPhone || o.contactValue || '',
           fullPickupLocation,
+          pickupLat,
+          pickupLng,
+          fullDropoffLocation,
+          dropoffLat,
+          dropoffLng,
+          deliveryFee,
           tlsStatus,
           tlsSubStatus,
           o.serviceId || 'wash_fold',
@@ -698,11 +908,15 @@ async function _syncOrderToTlsCloudImpl(o) {
           brand,
           branchId,
           scheduledTime,
+          deliveryScheduledAt,
           remarkParts,
+          totalAmount,
+          itemsJsonStr,
           adminNotesJsonStr,
           isPaid,
           shopPaidAtVal,
           o.paymentMethod || null,
+          noRiderCommActive ? 0 : null,
           completedAtVal
         ]
       );
@@ -719,7 +933,7 @@ async function _syncOrderToTlsCloudImpl(o) {
         action: 'noname_booking_created',
         actorName: o.customerName || 'NoName Booking'
       });
-      console.log(`[TLS-SYNC] Created job in TLS Cloud All Jobs: ${o.id} -> status=${tlsStatus}`);
+      console.log(`[TLS-SYNC] Created job in TLS Cloud All Jobs: ${o.id} -> status=${tlsStatus}, total=฿${totalAmount}, fee=฿${deliveryFee}, noRiderComm=${noRiderCommActive}`);
     }
 
     return targetJobId;
@@ -962,6 +1176,9 @@ async function pullTlsJobsToNoname(localQuery, mapOrderFn, onOrdersUpdated, forc
       localOrdersById.set(row.id, row);
     }
 
+    const localSvcRes = await localQuery('SELECT id FROM services');
+    const validServiceIds = new Set(localSvcRes.rows.map(r => r.id));
+
     // Group TLS jobs by resolved Noname Order ID (prefer direct id match or newest updatedAt)
     let anyChanged = false;
     const processedOrderIds = new Set();
@@ -1017,23 +1234,88 @@ async function pullTlsJobsToNoname(localQuery, mapOrderFn, onOrdersUpdated, forc
       const mappedPaymentStatus = (job.isPaid || job.isShopPaid) ? 'PAID' : 'PENDING';
       const localPaymentStatus = existingLocal ? String(existingLocal.payment_status || 'PENDING').toUpperCase() : 'PENDING';
 
+      const parsedNonameItems = parseTlsItemsToNoname(job.itemsJson);
+      let existingLocalItems = [];
+      if (Array.isArray(existingLocal?.items)) {
+        existingLocalItems = existingLocal.items;
+      } else if (typeof existingLocal?.items === 'string') {
+        try {
+          const p = JSON.parse(existingLocal.items);
+          if (Array.isArray(p)) existingLocalItems = p;
+        } catch (e) {}
+      }
+
+      const tlsTotal = Number(job.totalAmount) || 0;
+      const localTotal = existingLocal ? Number(existingLocal.total_price) || 0 : 0;
+      const tlsFee = job.fee !== null && job.fee !== undefined
+        ? Number(job.fee)
+        : (existingLocal ? Number(existingLocal.delivery_fee) || 0 : 0);
+      const localFee = existingLocal ? Number(existingLocal.delivery_fee) || 0 : 0;
+      const localItemsNorm = JSON.stringify(
+        existingLocalItems.map(it => ({
+          serviceId: String(it.serviceId || it.id || ''),
+          quantity: Number(it.quantity ?? it.billableAmount ?? 1),
+          pricePerKg: Number(it.pricePerKg ?? it.price ?? 0),
+          unit: String(it.unit || 'KG').toUpperCase(),
+          turnaroundSpeed: String(it.turnaroundSpeed || 'standard').toLowerCase(),
+          subtotal: Number(it.subtotal || 0)
+        }))
+      );
+      const tlsItemsNorm = parsedNonameItems.length > 0
+        ? JSON.stringify(
+            parsedNonameItems.map(it => ({
+              serviceId: String(it.serviceId || ''),
+              quantity: Number(it.quantity ?? 1),
+              pricePerKg: Number(it.pricePerKg ?? 0),
+              unit: String(it.unit || 'KG').toUpperCase(),
+              turnaroundSpeed: String(it.turnaroundSpeed || 'standard').toLowerCase(),
+              subtotal: Number(it.subtotal || 0)
+            }))
+          )
+        : localItemsNorm;
+
       const statusDiffers = existingLocal && localCanonicalStatus !== mappedStatus;
       const paymentDiffers = existingLocal && localPaymentStatus !== mappedPaymentStatus;
+      const priceDiffers = existingLocal && tlsTotal > 0 && Math.abs(tlsTotal - localTotal) > 0.01;
+      const feeDiffers = existingLocal && job.fee !== null && job.fee !== undefined && Math.abs(tlsFee - localFee) > 0.01;
+      const itemsDiffers = existingLocal && parsedNonameItems.length > 0 && tlsItemsNorm !== localItemsNorm;
+      const anyDiff = statusDiffers || paymentDiffers || priceDiffers || feeDiffers || itemsDiffers;
 
-      // Only update local if missing, or if status / payment status changed in TLS All Jobs
-      // (Prices and delivery fees are intentionally NOT synced between TLS and NoName)
-      if (existingLocal && (!statusDiffers && !paymentDiffers)) {
+      // Only update local if missing, or if a meaningful field changed in TLS All Jobs
+      if (existingLocal && !anyDiff) {
         continue;
       }
+      if (existingLocal && !statusDiffers && !paymentDiffers && tlsUpdatedMs <= localUpdatedMs + 1000) {
+        continue;
+      }
+
+      const updatedItems = parsedNonameItems.length > 0 ? parsedNonameItems : existingLocalItems;
+      const kgWeightSum = parsedNonameItems
+        .filter(it => String(it.unit || '').toUpperCase() === 'KG')
+        .reduce((s, it) => s + (Number(it.quantity) || 0), 0);
 
       let actualWeightKg = existingLocal?.actual_weight_kg !== undefined && existingLocal?.actual_weight_kg !== null
         ? Number(existingLocal.actual_weight_kg)
         : null;
-      if (adminNotes.actualWeightKg !== undefined && adminNotes.actualWeightKg !== null) {
+      if (kgWeightSum > 0) {
+        actualWeightKg = kgWeightSum;
+      } else if (adminNotes.actualWeightKg !== undefined && adminNotes.actualWeightKg !== null) {
         actualWeightKg = Number(adminNotes.actualWeightKg);
       }
 
+      const finalTotalPrice = tlsTotal > 0 ? tlsTotal : (localTotal || 350);
+      const finalDeliveryFee = tlsFee;
       const billingSentAt = adminNotes.billSentAt || existingLocal?.billing_sent_at || null;
+      const rawPrimaryServiceId = parsedNonameItems.length > 0 ? parsedNonameItems[0].serviceId : job.serviceType;
+      const safePrimaryServiceId = rawPrimaryServiceId && validServiceIds.has(rawPrimaryServiceId)
+        ? rawPrimaryServiceId
+        : (existingLocal ? null : (validServiceIds.has('wash_fold') ? 'wash_fold' : null));
+      const primaryServiceName = parsedNonameItems.length > 0
+        ? parsedNonameItems.map(i => i.serviceName).join(' + ')
+        : null;
+      const primaryTurnaround = parsedNonameItems.length > 0
+        ? (parsedNonameItems[0].turnaroundSpeed || existingLocal?.turnaround_speed || 'standard')
+        : null;
 
       if (existingLocal) {
         const currentTimeline = Array.isArray(existingLocal.timeline) ? existingLocal.timeline : [];
@@ -1055,17 +1337,29 @@ async function pullTlsJobsToNoname(localQuery, mapOrderFn, onOrdersUpdated, forc
             status = $1,
             payment_status = $2,
             payment_method = COALESCE($3, payment_method),
-            actual_weight_kg = COALESCE($4, actual_weight_kg),
-            billing_sent_at = COALESCE($5, billing_sent_at),
-            customer_id = COALESCE($6, customer_id),
-            timeline = $7,
-            updated_at = $8
-          WHERE id = $9`,
+            total_price = $4,
+            delivery_fee = $5,
+            actual_weight_kg = COALESCE($6, actual_weight_kg),
+            items = $7,
+            service_id = COALESCE($8, service_id),
+            service_name = COALESCE($9, service_name),
+            turnaround_speed = COALESCE($10, turnaround_speed),
+            billing_sent_at = COALESCE($11, billing_sent_at),
+            customer_id = COALESCE($12, customer_id),
+            timeline = $13,
+            updated_at = $14
+          WHERE id = $15`,
           [
             mappedStatus,
             mappedPaymentStatus,
             job.paymentChannel || job.paymentMethod || null,
+            finalTotalPrice,
+            finalDeliveryFee,
             actualWeightKg,
+            JSON.stringify(updatedItems),
+            safePrimaryServiceId,
+            primaryServiceName,
+            primaryTurnaround,
             billingSentAt,
             job.customerId || null,
             JSON.stringify(updatedTimeline),
@@ -1074,9 +1368,9 @@ async function pullTlsJobsToNoname(localQuery, mapOrderFn, onOrdersUpdated, forc
           ]
         );
         anyChanged = true;
-        console.log(`[TLS-SYNC] Pulled job update from TLS All Jobs -> Noname Order ${nonameId}: status=${mappedStatus}, paid=${mappedPaymentStatus} (price/fee excluded)`);
+        console.log(`[TLS-SYNC] Pulled job update from TLS All Jobs -> Noname Order ${nonameId}: status=${mappedStatus}, total=฿${finalTotalPrice}, fee=฿${finalDeliveryFee}, paid=${mappedPaymentStatus}`);
       } else {
-        // Order created directly inside TLS_POS with brand='noname_laundry' -> Insert into Noname orders (using Noname default base rates, not TLS price/fee)
+        // Order created directly inside TLS_POS with brand='noname_laundry' -> Insert into Noname orders
         const schedDate = job.scheduledAt ? new Date(job.scheduledAt).toISOString().split('T')[0] : new Date().toISOString().split('T')[0];
         const newTimeline = [{
           status: mappedStatus,
@@ -1087,33 +1381,38 @@ async function pullTlsJobsToNoname(localQuery, mapOrderFn, onOrdersUpdated, forc
         await localQuery(
           `INSERT INTO orders (
             id, customer_id, customer_name, contact_channel, contact_value,
-            service_id, service_name, city, district, condo_name,
+            service_id, service_name, turnaround_speed, city, district, condo_name,
             leave_with_juristic, estimated_weight_kg, actual_weight_kg,
             min_weight_applied_kg, price_per_kg, total_price, delivery_fee,
             status, payment_status, payment_method, pickup_date, pickup_time,
             special_instructions, items, timeline, billing_sent_at, created_at, updated_at
           ) VALUES (
             $1, $2, $3, 'online', $4,
-            $5, $6, 'Bangkok', 'Watthana', $7,
-            TRUE, 5.0, $8,
-            5.0, 70, 350, 0,
-            $9, $10, $11, $12, '10:00 - 12:00',
-            $13, '[]'::jsonb, $14, $15, $16, $17
+            $5, $6, $7, 'Bangkok', 'Watthana', $8,
+            TRUE, 5.0, $9,
+            5.0, $10, $11, $12,
+            $13, $14, $15, $16, '10:00 - 12:00',
+            $17, $18, $19, $20, $21, $22
           ) ON CONFLICT (id) DO NOTHING`,
           [
             nonameId,
             job.customerId || null,
             job.customerName || 'TLS Customer',
             job.customerPhone || '',
-            job.serviceType || 'wash_fold',
-            job.laundryTypes || 'Wash / Fold',
+            safePrimaryServiceId,
+            primaryServiceName || job.laundryTypes || 'Wash / Fold',
+            primaryTurnaround || 'standard',
             job.pickupLocation || '',
             actualWeightKg,
+            parsedNonameItems.length > 0 ? (Number(parsedNonameItems[0].pricePerKg) || 70) : 70,
+            finalTotalPrice,
+            finalDeliveryFee,
             mappedStatus,
             mappedPaymentStatus,
             job.paymentChannel || job.paymentMethod || null,
             schedDate,
             job.remark || '',
+            JSON.stringify(updatedItems),
             JSON.stringify(newTimeline),
             billingSentAt,
             job.createdAt || new Date(),
@@ -1134,6 +1433,12 @@ async function pullTlsJobsToNoname(localQuery, mapOrderFn, onOrdersUpdated, forc
   } finally {
     isPullingJobs = false;
   }
+}
+
+function normalizePhone(raw) {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length >= 8 ? digits.slice(-8) : digits;
 }
 
 /**
@@ -1200,13 +1505,138 @@ async function pushExistingNonameDataToTlsCloud(localQuery, mapCustomerFn, mapOr
 }
 
 /**
+ * Expand a single NoName service (with Standard / Next-Day / Same-Day rates)
+ * into discrete TLS ServiceItem records under the NONAME category.
+ */
+function expandNonameServiceForTls(svc) {
+  if (!svc || !svc.id) return [];
+  const stdPrice = Number(svc.standardPricePerKg ?? svc.pricePerKg) || 0;
+  const nextPrice = Number(svc.nextDayPricePerKg) || 0;
+  const samePrice = Number(svc.sameDayPricePerKg) || 0;
+  const sameAvail = svc.sameDayAvailable !== false;
+  const rawUnit = String(svc.unit || 'KG').toLowerCase();
+  const unit = rawUnit.includes('piece') || rawUnit === 'pcs' ? 'pcs' : 'kg';
+  const baseName = String(svc.name || svc.id).trim();
+
+  const items = [
+    {
+      id: `NNL-${svc.id}-STD`,
+      name: `${baseName.toUpperCase()} (STANDARD)`,
+      nameEn: `${baseName} (Standard)`,
+      category: NONAME_TLS_CATEGORY,
+      unit,
+      price: stdPrice,
+      memberPrice: stdPrice
+    }
+  ];
+
+  if (nextPrice > 0) {
+    items.push({
+      id: `NNL-${svc.id}-NEXT`,
+      name: `${baseName.toUpperCase()} (NEXT-DAY)`,
+      nameEn: `${baseName} (Next-Day)`,
+      category: NONAME_TLS_CATEGORY,
+      unit,
+      price: nextPrice,
+      memberPrice: nextPrice
+    });
+  }
+
+  if (sameAvail && samePrice > 0) {
+    items.push({
+      id: `NNL-${svc.id}-SAME`,
+      name: `${baseName.toUpperCase()} (SAME-DAY EXPRESS)`,
+      nameEn: `${baseName} (Same-Day Express)`,
+      category: NONAME_TLS_CATEGORY,
+      unit,
+      price: samePrice,
+      memberPrice: samePrice
+    });
+  }
+
+  return items;
+}
+
+/**
+ * Sync all NoName services into TLS "ServiceItem" (category='NONAME')
+ * and upsert the dedicated "NoName Laundry" PriceList, binding brand customers.
+ */
+async function syncServicesToTlsCloud(localQuery, mapServiceFn) {
+  try {
+    const brand = TLS_BRAND || 'noname_laundry';
+    const res = await localQuery('SELECT * FROM services ORDER BY price_per_kg ASC');
+    const services = typeof mapServiceFn === 'function' ? res.rows.map(mapServiceFn) : res.rows;
+
+    const desiredItems = [];
+    const servicePricesMap = {};
+    for (const svc of services) {
+      const expanded = expandNonameServiceForTls(svc);
+      for (const item of expanded) {
+        desiredItems.push(item);
+        servicePricesMap[item.id] = item.price;
+      }
+    }
+
+    for (const item of desiredItems) {
+      await tlsPool.query(
+        `INSERT INTO "ServiceItem" (id, name, "nameEn", category, unit, price, "memberPrice")
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO UPDATE SET
+           name = EXCLUDED.name,
+           "nameEn" = EXCLUDED."nameEn",
+           category = EXCLUDED.category,
+           unit = EXCLUDED.unit,
+           price = EXCLUDED.price,
+           "memberPrice" = EXCLUDED."memberPrice"`,
+        [item.id, item.name, item.nameEn, item.category, item.unit, item.price, item.memberPrice]
+      );
+    }
+
+    const desiredIds = desiredItems.map(i => i.id);
+    if (desiredIds.length > 0) {
+      await tlsPool.query(
+        `DELETE FROM "ServiceItem"
+         WHERE category = $1 AND id LIKE 'NNL-%' AND NOT (id = ANY($2::text[]))`,
+        [NONAME_TLS_CATEGORY, desiredIds]
+      );
+    }
+
+    await tlsPool.query(
+      `INSERT INTO "PriceList" (id, name, "isDefault", "servicePrices")
+       VALUES ($1, $2, FALSE, $3)
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         "servicePrices" = EXCLUDED."servicePrices"`,
+      [NONAME_TLS_PRICELIST_ID, NONAME_TLS_PRICELIST_NAME, JSON.stringify(servicePricesMap)]
+    );
+
+    await tlsPool.query(
+      `UPDATE "Customer"
+       SET "priceListId" = $1, "updatedAt" = NOW()
+       WHERE brand = $2 AND ("priceListId" IS NULL OR "priceListId" = '')`,
+      [NONAME_TLS_PRICELIST_ID, brand]
+    );
+
+    console.log(`[TLS-SYNC] Synced ${desiredItems.length} NoName service items (category=${NONAME_TLS_CATEGORY}) and PriceList "${NONAME_TLS_PRICELIST_NAME}" to ${TLS_ENV_LABEL}`);
+    return {
+      syncedItems: desiredItems.length,
+      priceListId: NONAME_TLS_PRICELIST_ID,
+      items: desiredItems
+    };
+  } catch (err) {
+    console.warn('[TLS-SYNC] syncServicesToTlsCloud warning:', err.message);
+    return { syncedItems: 0, priceListId: NONAME_TLS_PRICELIST_ID, items: [], error: err.message };
+  }
+}
+
+/**
  * 6. Real-time PG Listener on TLS Cloud (LISTEN tls_realtime_events)
  */
 let listenerClient = null;
 let listenerReconnectTimer = null;
 let listenerKeepaliveTimer = null;
 
-function startTlsCloudRealtimeListener({ localQuery, mapCustomerFn, mapOrderFn, onCustomersUpdated, onOrdersUpdated }) {
+function startTlsCloudRealtimeListener({ localQuery, mapCustomerFn, mapOrderFn, mapServiceFn, onCustomersUpdated, onOrdersUpdated }) {
   async function connectListener() {
     if (listenerClient) return;
     try {
@@ -1296,6 +1726,9 @@ function startTlsCloudRealtimeListener({ localQuery, mapCustomerFn, mapOrderFn, 
 
   // Run initial two-way sync 2 seconds after server boot
   setTimeout(async () => {
+    if (typeof mapServiceFn === 'function') {
+      await syncServicesToTlsCloud(localQuery, mapServiceFn);
+    }
     await pullTlsCustomersToNoname(localQuery, mapCustomerFn, onCustomersUpdated, true);
     await pullTlsJobsToNoname(localQuery, mapOrderFn, onOrdersUpdated, true);
     await pushExistingNonameDataToTlsCloud(localQuery, mapCustomerFn, mapOrderFn);
@@ -1304,8 +1737,12 @@ function startTlsCloudRealtimeListener({ localQuery, mapCustomerFn, mapOrderFn, 
 
 module.exports = {
   tlsPool,
+  NONAME_TLS_CATEGORY,
+  NONAME_TLS_PRICELIST_ID,
   mapNonameToTlsStatus,
   mapTlsToNonameStatus,
+  expandNonameServiceForTls,
+  syncServicesToTlsCloud,
   syncCustomerToTlsCloud,
   deleteCustomerFromTlsCloud,
   syncOrderToTlsCloud,
